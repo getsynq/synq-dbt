@@ -336,3 +336,7 @@ def jaffle_shop_dbt_assets(context: AssetExecutionContext, dbt: DbtCliResource):
 ### **Q:** How quickly does data appear in SYNQ UI?
 
 **A:** Unless our system experiences an unusual traffic spike, data should be available in UI within a few minutes.
+
+# License
+
+Apache License 2.0. See [LICENSE](LICENSE).
