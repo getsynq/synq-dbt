@@ -292,12 +292,13 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(2, body["exitCode"])
         self.assertIn(b"ran ['build']", base64.b64decode(body["stdOut"]))
 
-    def signal_wrapper_when_dbt_is_ready(self, ready_file, sig):
+    def signal_wrapper_when_dbt_is_ready(self, ready_file, sig, delay=0.0):
         """Sends sig to this process, which runs the wrapper, once dbt wrote ready_file."""
 
         def send():
             for _ in range(500):
                 if os.path.exists(ready_file):
+                    time.sleep(delay)
                     os.kill(os.getpid(), sig)
                     return
                 time.sleep(0.01)
@@ -367,6 +368,102 @@ class UploadTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 10)
         self.assertEqual(128 + signal.SIGKILL, exit_code)
         self.assertEqual(128 + signal.SIGKILL, server.body()["exitCode"])
+
+    @unittest.skipUnless(os.name == "posix", "process groups are POSIX only")
+    def test_snowflake_cancel_probe_cancels_its_query(self):
+        # The probe of the Go wrapper's tests: it stands for dbt-snowflake, which
+        # cancels its queries (cursor.cancel()) only when it gets SIGINT, not SIGKILL.
+        probe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "command", "testdata", "snowflake_cancel_probe.py")
+        if not os.path.exists(probe):
+            self.skipTest("the probe is in the synq-dbt repository only")
+        ready = os.path.join(self.project, "ready")
+        wrapper_probe = self.write(
+            "probe.py",
+            "import runpy, sys\nopen(%r, 'w').close()\nsys.argv = [%r]\nrunpy.run_path(%r, run_name='__main__')\n"
+            % (ready, probe, probe),
+        )
+        self.write("target/manifest.json", artifact("manifest"))
+        server = self.server()
+        env = {"QUALITY_TOKEN": "st-test", "QUALITY_API_ENDPOINT": server.url, "QUALITY_DBT_BIN": q.sys.executable}
+        cwd = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, cwd)
+        # The probe prints STARTED after its handler is set: wait for it, not only for the file.
+        self.signal_wrapper_when_dbt_is_ready(ready, signal.SIGTERM, delay=0.5)
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(q, "collect_git_context", return_value={}):
+            exit_code = q.main([wrapper_probe])
+
+        stdout = base64.b64decode(server.body()["stdOut"]).decode()
+        self.assertIn("STARTED", stdout)
+        self.assertIn("SIGNAL_RECEIVED=%d" % signal.SIGINT, stdout)
+        self.assertIn("FINAL_STATE=cancelled", stdout)
+        self.assertNotIn("COMPLETED", stdout)
+        self.assertEqual(130, exit_code)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "process groups are POSIX only")
+    def test_cancel_kills_a_grandchild_that_ignores_sigint(self):
+        # A shell starts "cmd &" with SIGINT ignored, so only SIGKILL stops it.
+        pid_file = os.path.join(self.project, "grandchild.pid")
+        ready = os.path.join(self.project, "ready")
+        os.environ["QUALITY_DBT_CANCEL_GRACE_PERIOD"] = "500ms"
+        self.signal_wrapper_when_dbt_is_ready(ready, signal.SIGTERM)
+
+        started = time.monotonic()
+        q.run_dbt(["sh", "-c", "sleep 60 & echo $! > %s; touch %s; sleep 60" % (pid_file, ready)])
+
+        self.assertLess(time.monotonic() - started, 10)
+        pid = int(open(pid_file).read())
+        time.sleep(0.2)
+        try:
+            os.kill(pid, 0)
+            os.kill(pid, signal.SIGKILL)
+            self.fail("the grandchild %d is still alive after the cancel" % pid)
+        except ProcessLookupError:
+            pass
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "needs sh")
+    def test_a_grandchild_holding_the_output_does_not_hang_the_wrapper(self):
+        os.environ["QUALITY_DBT_CANCEL_GRACE_PERIOD"] = "500ms"
+        started = time.monotonic()
+
+        exit_code, out, _ = q.run_dbt(["sh", "-c", "echo done; sleep 30 & exit 3"])
+
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(3, exit_code)
+        self.assertEqual(b"done\n", out)
+
+    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    def test_output_is_captured_whole(self):
+        _, out, _ = q.run_dbt(["sh", "-c", "printf 'a\\n\\nb\\n'"])
+        self.assertEqual(b"a\n\nb\n", out)
+
+        _, out, _ = q.run_dbt(["sh", "-c", "head -c 102400 /dev/zero | tr '\\0' 'a'; echo; echo MARKER"])
+        self.assertEqual(102400 + len("\nMARKER\n"), len(out))
+
+        for _ in range(5):
+            _, out, _ = q.run_dbt(["sh", "-c", "i=0; while [ $i -lt 5000 ]; do i=$((i+1)); echo line$i; done"])
+            self.assertEqual(5000, out.count(b"\n"))
+
+    def test_output_is_shown_in_a_notebook(self):
+        # A notebook's sys.stdout takes str and has no binary buffer.
+        class NotebookStream:
+            def __init__(self):
+                self.text = []
+
+            def write(self, text):
+                self.text.append(text)
+
+            def flush(self):
+                pass
+
+        stream = NotebookStream()
+        with mock.patch.object(q.sys, "stdout", stream):
+            exit_code, out, _ = q.run_dbt([q.sys.executable, "-c", "print('héllo')"])
+
+        self.assertEqual(0, exit_code)
+        self.assertEqual("héllo\n", "".join(stream.text).replace("\r\n", "\n"))
+        self.assertEqual("héllo", out.decode("utf-8").strip())
 
     def test_signal_handlers_are_restored(self):
         before = signal.getsignal(signal.SIGTERM)
