@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"time"
 
 	ingestdbtv1grpc "buf.build/gen/go/getsynq/api/grpc/go/synq/ingest/dbt/v1/dbtv1grpc"
 	ingestdbtv1 "buf.build/gen/go/getsynq/api/protocolbuffers/go/synq/ingest/dbt/v1"
+	"github.com/getsynq/synq-dbt/env"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -22,7 +22,7 @@ func UploadArtifacts(ctx context.Context, request *ingestdbtv1.IngestInvocationR
 	}
 
 	endpoint := "https://developer.synq.io/"
-	if envEndpoint, ok := os.LookupEnv("SYNQ_API_ENDPOINT"); ok {
+	if envEndpoint, _, ok := env.Get(env.APIEndpoint); ok {
 		endpoint = envEndpoint
 	}
 
