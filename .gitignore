@@ -7,3 +7,6 @@ __debug_bin
 build/time.txt
 build/version.txt
 .*
+__pycache__/
+*.egg-info/
+python/build/

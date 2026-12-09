@@ -1,0 +1,25 @@
+name: Python
+
+on:
+  push:
+    branches: [ "main" ]
+    paths: [ "python/**", ".github/workflows/python.yml" ]
+  pull_request:
+    branches: [ "main" ]
+    paths: [ "python/**", ".github/workflows/python.yml" ]
+
+jobs:
+  test:
+    # ubuntu-22.04, as setup-python has no Python 3.8 for newer images.
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        python-version: [ "3.8", "3.9", "3.10", "3.11", "3.12", "3.13" ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Test
+        working-directory: python
+        run: python -m unittest -v
