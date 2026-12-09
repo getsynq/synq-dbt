@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -68,6 +69,11 @@ COLLECTED_ENV_VARS = (
 )
 
 _RETRY_DELAYS = (5, 10, 15)
+
+DEFAULT_CANCEL_GRACE_PERIOD = 15.0
+"""Seconds that dbt has after SIGINT to cancel its queries, before SIGKILL.
+QUALITY_DBT_CANCEL_GRACE_PERIOD changes it, for example "30" or "30s" or "1m".
+Keep it below the kill timeout of your orchestrator."""
 
 
 ON_ERROR_MODES = ("log", "warn", "raise", "ignore")
@@ -408,6 +414,7 @@ def upload_dbt_artifacts(
         except urllib.error.HTTPError as e:
             status = e.code
             detail = e.read().decode("utf-8", "replace")[:500]
+            e.close()
             error = "HTTP %d: %s" % (e.code, detail)
             if e.code in (400, 401, 403, 404):
                 break  # Trying again gives the same answer.
@@ -461,9 +468,101 @@ def main(argv=None):
     return exit_code
 
 
+def _cancel_grace_period():
+    value = os.environ.get("QUALITY_DBT_CANCEL_GRACE_PERIOD", "").strip()
+    if not value:
+        return DEFAULT_CANCEL_GRACE_PERIOD
+    m = re.match(r"^(\d+(?:\.\d+)?)(ms|s|m)?$", value)
+    if not m or float(m.group(1)) <= 0:
+        logger.warning("ignoring QUALITY_DBT_CANCEL_GRACE_PERIOD=%r, use for example 30s or 1m" % value)
+        return DEFAULT_CANCEL_GRACE_PERIOD
+    return float(m.group(1)) * {"ms": 0.001, "s": 1, "m": 60, None: 1}[m.group(2)]
+
+
+class _Canceller:
+    """Stops dbt when the wrapper gets SIGINT, SIGTERM or SIGQUIT.
+
+    dbt runs in its own process group, so it also gets no signal of its own from
+    a terminal. On the first signal, dbt's process group gets SIGINT, so dbt can
+    cancel its queries. If dbt is still there after the grace period, the group
+    gets SIGKILL. The wrapper keeps waiting for dbt, and uploads its artifacts.
+    """
+
+    SIGNALS = ("SIGINT", "SIGTERM", "SIGQUIT")
+
+    def __init__(self, proc, grace_period):
+        self.proc = proc
+        self.grace_period = grace_period
+        self.timer = None
+        self.previous = {}
+
+    def install(self):
+        if threading.current_thread() is not threading.main_thread():
+            return  # Only the main thread can set signal handlers.
+        for name in self.SIGNALS:
+            if hasattr(signal, name):
+                sig = getattr(signal, name)
+                self.previous[sig] = signal.signal(sig, self.cancel)
+
+    def restore(self):
+        if self.timer:
+            self.timer.cancel()
+        for sig, handler in self.previous.items():
+            signal.signal(sig, handler)
+
+    def cancel(self, signum, frame):
+        if self.timer:
+            return  # dbt is already cancelling.
+        logger.warning(
+            "got %s, sending SIGINT to dbt (SIGKILL after %ss)" % (signal.Signals(signum).name, self.grace_period)
+        )
+        self.timer = threading.Timer(self.grace_period, self.kill)
+        self.timer.daemon = True
+        self.timer.start()
+        self._send(signal.SIGINT)
+
+    def kill(self):
+        if self.proc.poll() is None:
+            logger.warning("dbt is still running after the grace period, sending SIGKILL")
+            self._send(getattr(signal, "SIGKILL", signal.SIGTERM))
+
+    def _send(self, sig):
+        try:
+            if os.name == "posix":
+                os.killpg(self.proc.pid, sig)
+            elif sig == signal.SIGINT:
+                self.proc.terminate()  # Windows has no process group signals.
+            else:
+                self.proc.kill()
+        except OSError:
+            pass  # dbt is gone already.
+
+
 def run_dbt(command):
-    """Run command, show its output as it comes, and return (exit code, stdout, stderr)."""
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    """Run command, show its output as it comes, and return (exit code, stdout, stderr).
+
+    A signal to the wrapper cancels dbt (see _Canceller), and the function still
+    returns when dbt ends. A dbt killed by a signal gets the exit code 128 + the
+    signal number, as in a shell.
+    """
+    proc = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=(os.name == "posix"),
+    )
+    canceller = _Canceller(proc, _cancel_grace_period())
+    canceller.install()
+    try:
+        exit_code, out, err = _wait_and_capture(proc)
+    finally:
+        canceller.restore()
+    if exit_code < 0:
+        exit_code = 128 - exit_code
+    return exit_code, out, err
+
+
+def _wait_and_capture(proc):
     captured = {}
 
     def pump(name, src, dst):

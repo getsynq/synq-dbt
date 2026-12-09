@@ -173,6 +173,10 @@ coalesce-quality-dbt build --select orders
 
 Without pip, use `python coalesce_quality_dbt.py` in place of `coalesce-quality-dbt`.
 
+If the command gets SIGINT (Ctrl-C), SIGTERM or SIGQUIT while dbt runs, it sends SIGINT to dbt, so
+dbt can cancel its queries. If dbt still runs after the grace period, the command stops it with
+SIGKILL. Then it uploads the artifacts as usual, with the exit code of dbt.
+
 A failed upload does not change the exit code. With `--fail-on-error` (for `upload`) or
 `QUALITY_FAIL_ON_ERROR=true`, a failed upload exits with 1. If dbt failed, the command keeps the
 exit code of dbt.
@@ -184,6 +188,7 @@ exit code of dbt.
 | `QUALITY_TARGET_DIR` | as dbt finds it | The directory with the artifacts. |
 | `QUALITY_DBT_BIN` | `dbt` | The dbt command to run. |
 | `QUALITY_FAIL_ON_ERROR` | `false` | If `true`, a failed upload exits with 1. |
+| `QUALITY_DBT_CANCEL_GRACE_PERIOD` | `15s` | How long dbt has to stop after SIGINT, before SIGKILL. For example `30s` or `1m`. Keep it below the kill timeout of your orchestrator. |
 
 ## The request
 
