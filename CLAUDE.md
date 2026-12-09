@@ -49,6 +49,10 @@ The CLI has two modes of operation:
 - **git/** - Git context collection (branch, commit, clone URL)
 - **command/** - Subprocess execution helpers
 - **build/** - Embedded version info (version.txt, time.txt)
+- **python/** - `coalesce_quality_dbt.py`, a Python uploader with no dependencies (Python 3.8+). It
+  sends the same request over REST (`POST /api/ingest/dbt/v1/invocation`, JSON, gzip). Keep it in
+  step with the Go uploader: same artifacts, target directory order, Airflow variables and git
+  context. Its environment variables are `QUALITY_*`. Test with `cd python && python -m unittest -v`.
 
 ### API
 

@@ -6,6 +6,16 @@ Use `synq-dbt` if you run dbt Core on Airflow, Dagster, Kubernetes or a similar 
 
 The binary and the API endpoints still use the SYNQ name from before the rename. The environment variables have new `QUALITY_*` names. The old `SYNQ_*` names still work, see [Environment variables](#environment-variables).
 
+# Upload with Python, without the binary
+
+If you cannot run a binary, for example in a Microsoft Fabric or Databricks notebook, use the Python uploader in [`python/`](python/README.md). It sends the same data with one HTTPS POST. It uses only the Python standard library and runs on Python 3.8 and later:
+
+```python
+from coalesce_quality_dbt import upload_dbt_artifacts
+
+upload_dbt_artifacts(token=token, project_dir="/path/to/dbt/project")
+```
+
 # How it works
 
 `synq-dbt` wraps the `dbt` command. All arguments go to `dbt` without changes:
@@ -358,3 +368,7 @@ Usually within a few minutes after the upload.
 ### Can a failed upload fail my dbt run?
 
 No. `synq-dbt` always exits with the exit code of `dbt`.
+
+# License
+
+Apache License 2.0. See [LICENSE](LICENSE).
