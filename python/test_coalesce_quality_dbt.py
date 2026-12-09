@@ -4,8 +4,10 @@ import http.server
 import json
 import os
 import shutil
+import signal
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -289,6 +291,95 @@ class UploadTest(unittest.TestCase):
         self.assertEqual([fake_dbt, "build"], body["args"])
         self.assertEqual(2, body["exitCode"])
         self.assertIn(b"ran ['build']", base64.b64decode(body["stdOut"]))
+
+    def signal_wrapper_when_dbt_is_ready(self, ready_file, sig):
+        """Sends sig to this process, which runs the wrapper, once dbt wrote ready_file."""
+
+        def send():
+            for _ in range(500):
+                if os.path.exists(ready_file):
+                    os.kill(os.getpid(), sig)
+                    return
+                time.sleep(0.01)
+
+        threading.Thread(target=send, daemon=True).start()
+
+    def cancelled_wrap_mode(self, sig, dbt_script, grace_period="10"):
+        self.write("target/manifest.json", artifact("manifest"))
+        fake_dbt = self.write("fake_dbt.py", dbt_script)
+        ready = os.path.join(self.project, "ready")
+        server = self.server()
+        env = {
+            "QUALITY_TOKEN": "st-test",
+            "QUALITY_API_ENDPOINT": server.url,
+            "QUALITY_DBT_BIN": q.sys.executable,
+            "QUALITY_DBT_CANCEL_GRACE_PERIOD": grace_period,
+        }
+        cwd = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, cwd)
+        self.signal_wrapper_when_dbt_is_ready(ready, sig)
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(q, "collect_git_context", return_value={}):
+            exit_code = q.main([fake_dbt, ready])
+
+        return exit_code, server
+
+    # dbt traps SIGINT to cancel its queries, then exits with 130.
+    TRAPS_SIGINT = (
+        "import signal, sys, time\n"
+        "def stop(*_):\n"
+        "    print('cancelled the queries', flush=True)\n"
+        "    sys.exit(130)\n"
+        "signal.signal(signal.SIGINT, stop)\n"
+        "open(sys.argv[1], 'w').close()\n"
+        "time.sleep(30)\n"
+    )
+
+    @unittest.skipUnless(os.name == "posix", "process groups are POSIX only")
+    def test_sigterm_cancels_dbt_and_still_uploads(self):
+        exit_code, server = self.cancelled_wrap_mode(signal.SIGTERM, self.TRAPS_SIGINT)
+
+        self.assertEqual(130, exit_code)
+        body = server.body()
+        self.assertEqual(130, body["exitCode"])
+        self.assertIn(b"cancelled the queries", base64.b64decode(body["stdOut"]))
+
+    @unittest.skipUnless(os.name == "posix", "process groups are POSIX only")
+    def test_sigint_cancels_dbt_and_still_uploads(self):
+        exit_code, server = self.cancelled_wrap_mode(signal.SIGINT, self.TRAPS_SIGINT)
+
+        self.assertEqual(130, exit_code)
+        self.assertEqual(130, server.body()["exitCode"])
+
+    @unittest.skipUnless(os.name == "posix", "process groups are POSIX only")
+    def test_dbt_that_ignores_sigint_is_killed_after_the_grace_period(self):
+        ignores_sigint = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+            "open(sys.argv[1], 'w').close()\n"
+            "time.sleep(30)\n"
+        )
+        started = time.monotonic()
+
+        exit_code, server = self.cancelled_wrap_mode(signal.SIGTERM, ignores_sigint, grace_period="300ms")
+
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(128 + signal.SIGKILL, exit_code)
+        self.assertEqual(128 + signal.SIGKILL, server.body()["exitCode"])
+
+    def test_signal_handlers_are_restored(self):
+        before = signal.getsignal(signal.SIGTERM)
+        self.write("target/manifest.json", artifact("manifest"))
+
+        q.run_dbt([q.sys.executable, "-c", "pass"])
+
+        self.assertIs(before, signal.getsignal(signal.SIGTERM))
+
+    def test_cancel_grace_period(self):
+        for value, seconds in (("", 15), ("30", 30), ("30s", 30), ("1m", 60), ("500ms", 0.5), ("soon", 15), ("0", 15)):
+            with mock.patch.dict(os.environ, {"QUALITY_DBT_CANCEL_GRACE_PERIOD": value}):
+                self.assertEqual(seconds, q._cancel_grace_period(), value)
 
     def test_wrap_mode_fails_on_a_failed_upload_only_when_asked(self):
         self.write("target/manifest.json", artifact("manifest"))
