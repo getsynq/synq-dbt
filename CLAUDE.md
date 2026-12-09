@@ -76,7 +76,7 @@ Logic lives in `dbt/target_path.go` (`ResolveTargetDir`).
 
 ### Environment Variables
 
-Each variable has a new `QUALITY_*` name and an old `SYNQ_*` name. Read them only through the `env` package (`env.Get`). The new name has priority. Keep the old names working, as existing customer setups use them.
+In the Go binary, each variable has a new `QUALITY_*` name and an old `SYNQ_*` name. Read them only through the `env` package (`env.Get`). The new name has priority. Keep the old names working, as existing customer setups use them. The `SYNQ_*` names are only for this backward compatibility: new code and new tools (for example `python/`) use only the `QUALITY_*` names.
 
 - `QUALITY_TOKEN` (`SYNQ_TOKEN`) - Required. Must start with `st-`
 - `QUALITY_API_ENDPOINT` (`SYNQ_API_ENDPOINT`) - Optional. Default: `https://developer.synq.io/` (the same servers as `https://api.eu.synq.io`). US: `https://api.us.synq.io`, Australia: `https://api.au.synq.io`
