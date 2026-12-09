@@ -522,9 +522,10 @@ class _Canceller:
         self._send(signal.SIGINT)
 
     def kill(self):
-        if self.proc.poll() is None:
-            logger.warning("dbt is still running after the grace period, sending SIGKILL")
-            self._send(getattr(signal, "SIGKILL", signal.SIGTERM))
+        # The whole group, also if dbt itself has ended: a child that ignores
+        # SIGINT, for example one a shell started with "&", must not live on.
+        logger.warning("grace period is over, sending SIGKILL to what is left of dbt")
+        self._send(getattr(signal, "SIGKILL", signal.SIGTERM))
 
     def _send(self, sig):
         try:
@@ -551,10 +552,11 @@ def run_dbt(command):
         stderr=subprocess.PIPE,
         start_new_session=(os.name == "posix"),
     )
-    canceller = _Canceller(proc, _cancel_grace_period())
+    grace_period = _cancel_grace_period()
+    canceller = _Canceller(proc, grace_period)
     canceller.install()
     try:
-        exit_code, out, err = _wait_and_capture(proc)
+        exit_code, out, err = _wait_and_capture(proc, grace_period + 2)
     finally:
         canceller.restore()
     if exit_code < 0:
@@ -562,32 +564,56 @@ def run_dbt(command):
     return exit_code, out, err
 
 
-def _wait_and_capture(proc):
-    captured = {}
+def _mirror(dst, chunk):
+    """Write chunk to dst. A notebook's sys.stdout has no binary buffer."""
+    try:
+        if hasattr(dst, "buffer"):
+            dst.buffer.write(chunk)
+        else:
+            dst.write(chunk.decode("utf-8", "replace"))
+        dst.flush()
+    except Exception:  # noqa: BLE001 - the pipe must be read to its end, or dbt blocks
+        pass
+
+
+def _wait_and_capture(proc, wait_delay):
+    """Wait for proc, and return (exit code, stdout, stderr).
+
+    Both pipes are read to their end, so dbt never blocks on a full pipe. A
+    child of dbt can keep a pipe open after dbt ended. Then the output is taken
+    as it is wait_delay seconds after dbt ended, as Go's exec.Cmd.WaitDelay
+    does, so the wrapper never hangs. After a cancel, the grace period timer
+    kills such a child.
+    """
+    chunks = {"out": [], "err": []}
 
     def pump(name, src, dst):
-        chunks = []
         while True:
-            chunk = os.read(src.fileno(), 65536)
+            try:
+                chunk = os.read(src.fileno(), 65536)
+            except OSError:
+                return
             if not chunk:
-                break
-            chunks.append(chunk)
-            dst.buffer.write(chunk)
-            dst.flush()
-        captured[name] = b"".join(chunks)
+                return
+            chunks[name].append(chunk)
+            _mirror(dst, chunk)
 
     threads = [
-        threading.Thread(target=pump, args=("out", proc.stdout, sys.stdout)),
-        threading.Thread(target=pump, args=("err", proc.stderr, sys.stderr)),
+        threading.Thread(target=pump, args=("out", proc.stdout, sys.stdout), daemon=True),
+        threading.Thread(target=pump, args=("err", proc.stderr, sys.stderr), daemon=True),
     ]
     for t in threads:
         t.start()
+    exit_code = proc.wait()
+    deadline = time.monotonic() + wait_delay
     for t in threads:
-        t.join()
-    proc.stdout.close()
-    proc.stderr.close()
-    return proc.wait(), captured["out"], captured["err"]
-
+        t.join(max(0.0, deadline - time.monotonic()))
+    if any(t.is_alive() for t in threads):
+        logger.warning("a child of dbt still holds its output open, continuing without the rest of it")
+    else:
+        proc.stdout.close()
+        proc.stderr.close()
+    return exit_code, b"".join(chunks["out"]), b"".join(chunks["err"])
 
 if __name__ == "__main__":
     sys.exit(main())
