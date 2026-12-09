@@ -123,3 +123,21 @@ func TestResolveTargetDir_Default(t *testing.T) {
 		t.Errorf("expected 'target' default, got %q", got)
 	}
 }
+
+func TestResolveTargetDirEnvNames(t *testing.T) {
+	t.Setenv("DBT_TARGET_PATH", "")
+	t.Run("old name still works", func(t *testing.T) {
+		t.Setenv("QUALITY_TARGET_DIR", "")
+		t.Setenv("SYNQ_TARGET_DIR", "old_target")
+		if got := ResolveTargetDir(nil); got != "old_target" {
+			t.Errorf("ResolveTargetDir() = %q, want old_target", got)
+		}
+	})
+	t.Run("new name wins over old name and --target-path", func(t *testing.T) {
+		t.Setenv("QUALITY_TARGET_DIR", "new_target")
+		t.Setenv("SYNQ_TARGET_DIR", "old_target")
+		if got := ResolveTargetDir([]string{"run", "--target-path", "flag_target"}); got != "new_target" {
+			t.Errorf("ResolveTargetDir() = %q, want new_target", got)
+		}
+	})
+}

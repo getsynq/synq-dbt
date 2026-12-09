@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/getsynq/synq-dbt/env"
 	"github.com/sirupsen/logrus"
 )
 
@@ -27,26 +28,31 @@ import (
 //
 // Snowflake's ABORT QUERY and dbt-core's KeyboardInterrupt cleanup both
 // complete in a few seconds in practice, so 15s leaves plenty of head-room.
-// Operators can override at startup via SYNQ_DBT_CANCEL_GRACE_PERIOD (any Go
-// duration string, e.g. "30s", "1m"). Tests override the variable directly.
+// Operators can override at startup via QUALITY_DBT_CANCEL_GRACE_PERIOD, or its
+// old name SYNQ_DBT_CANCEL_GRACE_PERIOD (any Go duration string, e.g. "30s", "1m"). Tests override the variable directly.
 var CancelGracePeriod = 15 * time.Second
 
-const cancelGracePeriodEnv = "SYNQ_DBT_CANCEL_GRACE_PERIOD"
-
 func init() {
-	if v := os.Getenv(cancelGracePeriodEnv); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			CancelGracePeriod = d
-			logrus.Printf("%s=%s overrides default cancel grace period", cancelGracePeriodEnv, d)
-		} else {
-			logrus.Warnf(
-				"ignoring %s=%q (must be a positive Go duration like 30s or 1m): %v",
-				cancelGracePeriodEnv,
-				v,
-				err,
-			)
-		}
+	if d, ok := cancelGracePeriodFromEnv(); ok {
+		CancelGracePeriod = d
 	}
+}
+
+// cancelGracePeriodFromEnv reads QUALITY_DBT_CANCEL_GRACE_PERIOD, or its old
+// name SYNQ_DBT_CANCEL_GRACE_PERIOD. It returns false if neither is set or the
+// value is not a positive Go duration.
+func cancelGracePeriodFromEnv() (time.Duration, bool) {
+	v, name, ok := env.Get(env.CancelGracePeriod)
+	if !ok {
+		return 0, false
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		logrus.Warnf("ignoring %s=%q (must be a positive Go duration like 30s or 1m): %v", name, v, err)
+		return 0, false
+	}
+	logrus.Printf("%s=%s overrides default cancel grace period", name, d)
+	return d, true
 }
 
 func ExecuteCommand(

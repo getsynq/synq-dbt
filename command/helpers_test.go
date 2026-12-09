@@ -245,24 +245,34 @@ func TestExecuteCommand_OutputCaptureIntegrity(t *testing.T) {
 	})
 }
 
-// TestCancelGracePeriodEnv covers the SYNQ_DBT_CANCEL_GRACE_PERIOD
-// override that runs in init(). We re-invoke the same logic here rather
-// than re-running init so the test is deterministic regardless of when
-// (or whether) the package was loaded with the env var set.
+// TestCancelGracePeriodEnv covers the QUALITY_DBT_CANCEL_GRACE_PERIOD
+// override that runs in init(). It calls cancelGracePeriodFromEnv directly,
+// so the result does not depend on the environment when the package loaded.
 func TestCancelGracePeriodEnv(t *testing.T) {
 	apply := func(v string) (time.Duration, bool) {
 		t.Helper()
-		t.Setenv(cancelGracePeriodEnv, v)
-		raw := os.Getenv(cancelGracePeriodEnv)
-		if raw == "" {
-			return 0, false
-		}
-		d, err := time.ParseDuration(raw)
-		if err != nil || d <= 0 {
-			return 0, false
-		}
-		return d, true
+		t.Setenv("SYNQ_DBT_CANCEL_GRACE_PERIOD", "")
+		t.Setenv("QUALITY_DBT_CANCEL_GRACE_PERIOD", v)
+		return cancelGracePeriodFromEnv()
 	}
+
+	t.Run("old name still works", func(t *testing.T) {
+		t.Setenv("QUALITY_DBT_CANCEL_GRACE_PERIOD", "")
+		t.Setenv("SYNQ_DBT_CANCEL_GRACE_PERIOD", "7s")
+		got, ok := cancelGracePeriodFromEnv()
+		if !ok || got != 7*time.Second {
+			t.Errorf("want 7s, got %v ok=%v", got, ok)
+		}
+	})
+
+	t.Run("new name wins over old name", func(t *testing.T) {
+		t.Setenv("QUALITY_DBT_CANCEL_GRACE_PERIOD", "3s")
+		t.Setenv("SYNQ_DBT_CANCEL_GRACE_PERIOD", "7s")
+		got, ok := cancelGracePeriodFromEnv()
+		if !ok || got != 3*time.Second {
+			t.Errorf("want 3s, got %v ok=%v", got, ok)
+		}
+	})
 
 	t.Run("valid duration accepted", func(t *testing.T) {
 		got, ok := apply("42s")

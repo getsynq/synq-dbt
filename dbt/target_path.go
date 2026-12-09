@@ -5,20 +5,21 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/getsynq/synq-dbt/env"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
 
 // ResolveTargetDir determines the dbt target directory by checking multiple sources
 // in priority order:
-//  1. SYNQ_TARGET_DIR env var (explicit SYNQ override)
+//  1. QUALITY_TARGET_DIR env var, or its old name SYNQ_TARGET_DIR
 //  2. --target-path from dbt CLI args (only in wrap mode)
 //  3. DBT_TARGET_PATH env var (dbt's own env var)
 //  4. target-path in dbt_project.yml (legacy dbt config)
 //  5. "target" (dbt default)
 func ResolveTargetDir(dbtArgs []string) string {
-	if dir, ok := os.LookupEnv("SYNQ_TARGET_DIR"); ok {
-		logrus.Infof("synq-dbt using target directory from SYNQ_TARGET_DIR: %s", dir)
+	if dir, name, ok := env.Get(env.TargetDir); ok {
+		logrus.Infof("synq-dbt using target directory from %s: %s", name, dir)
 		return dir
 	}
 

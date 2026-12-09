@@ -8,6 +8,7 @@ import (
 	"github.com/getsynq/synq-dbt/build"
 	"github.com/getsynq/synq-dbt/command"
 	"github.com/getsynq/synq-dbt/dbt"
+	"github.com/getsynq/synq-dbt/env"
 	"github.com/getsynq/synq-dbt/synq"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -54,14 +55,13 @@ var runCmd = &cobra.Command{
 	SilenceUsage:       true,
 	Run: func(cmd *cobra.Command, args []string) {
 		// Load configuration
-		token, ok := os.LookupEnv("SYNQ_TOKEN")
-		if !ok || token == "" {
-			logrus.Warnf("synq-dbt failed: missing SYNQ_TOKEN variable")
+		token, _, ok := env.Get(env.Token)
+		if !ok {
+			logrus.Warnf("synq-dbt: missing %s variable, dbt runs without upload", env.Token)
 		}
 
-		dbtBin, ok := os.LookupEnv("SYNQ_DBT_BIN")
-		dbtBin = strings.TrimSpace(dbtBin)
-		if !ok || dbtBin == "" {
+		dbtBin, _, ok := env.Get(env.DbtBin)
+		if !ok {
 			dbtBin = "dbt"
 		}
 

@@ -66,7 +66,7 @@ Uses gRPC to communicate with SYNQ via `buf.build/gen/go/getsynq/api`. The `Inge
 ### Target Directory Resolution
 
 The target directory (where dbt writes artifacts) is resolved in priority order:
-1. `SYNQ_TARGET_DIR` env var (explicit SYNQ override)
+1. `QUALITY_TARGET_DIR` env var (old name `SYNQ_TARGET_DIR`)
 2. `--target-path` flag from dbt CLI args
 3. `DBT_TARGET_PATH` env var
 4. `target-path` in `dbt_project.yml`
@@ -76,10 +76,13 @@ Logic lives in `dbt/target_path.go` (`ResolveTargetDir`).
 
 ### Environment Variables
 
-- `SYNQ_TOKEN` - Required. Must start with `st-`
-- `SYNQ_API_ENDPOINT` - Optional. Default: `https://developer.synq.io/`. US region: `https://api.us.synq.io`
-- `SYNQ_TARGET_DIR` - Optional. Overrides all other target directory detection. Default: auto-detected (see above)
-- `SYNQ_DBT_BIN` - Optional. Default: `dbt`
+In the Go binary, each variable has a new `QUALITY_*` name and an old `SYNQ_*` name. Read them only through the `env` package (`env.Get`). The new name has priority. Keep the old names working, as existing customer setups use them. The `SYNQ_*` names are only for this backward compatibility: new code and new tools (for example `python/`) use only the `QUALITY_*` names.
+
+- `QUALITY_TOKEN` (`SYNQ_TOKEN`) - Required. Must start with `st-`
+- `QUALITY_API_ENDPOINT` (`SYNQ_API_ENDPOINT`) - Optional. Default: `https://developer.synq.io/` (the same servers as `https://api.eu.synq.io`). US: `https://api.us.synq.io`, Australia: `https://api.au.synq.io`
+- `QUALITY_TARGET_DIR` (`SYNQ_TARGET_DIR`) - Optional. Overrides all other target directory detection
+- `QUALITY_DBT_BIN` (`SYNQ_DBT_BIN`) - Optional. Default: `dbt`
+- `QUALITY_DBT_CANCEL_GRACE_PERIOD` (`SYNQ_DBT_CANCEL_GRACE_PERIOD`) - Optional. Default: `15s`
 
 ### Collected Airflow Context
 

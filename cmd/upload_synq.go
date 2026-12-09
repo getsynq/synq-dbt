@@ -5,25 +5,26 @@ import (
 
 	"github.com/getsynq/synq-dbt/build"
 	"github.com/getsynq/synq-dbt/dbt"
+	"github.com/getsynq/synq-dbt/env"
 	"github.com/getsynq/synq-dbt/synq"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
-var SynqApiTokenFlag string
+var TokenFlag string
 var DbtLogFile string
 
 var uploadRunCmd = &cobra.Command{
 	Use:   "synq_upload_artifacts",
-	Short: "Sends to SYNQ content of dbt artifacts",
+	Short: "Uploads existing dbt artifacts to Coalesce Quality",
 	Run: func(cmd *cobra.Command, args []string) {
 		// Load configuration
-		token := os.Getenv("SYNQ_TOKEN")
-		if len(SynqApiTokenFlag) > 0 {
-			token = SynqApiTokenFlag
+		token, _, _ := env.Get(env.Token)
+		if len(TokenFlag) > 0 {
+			token = TokenFlag
 		}
 		if token == "" {
-			logrus.Errorf("synq-dbt failed: missing SYNQ_TOKEN variable")
+			logrus.Errorf("synq-dbt failed: missing %s variable or --token flag", env.Token)
 			return
 		}
 
@@ -48,6 +49,9 @@ var uploadRunCmd = &cobra.Command{
 }
 
 func init() {
-	uploadRunCmd.Flags().StringVar(&SynqApiTokenFlag, "synq-token", "", "SYNQ API token")
+	uploadRunCmd.Flags().StringVar(&TokenFlag, "token", "", "Coalesce Quality API token (default: "+env.Token+")")
+	// --synq-token is the old name of --token. It stays for existing setups.
+	uploadRunCmd.Flags().StringVar(&TokenFlag, "synq-token", "", "Old name of --token")
+	_ = uploadRunCmd.Flags().MarkHidden("synq-token")
 	uploadRunCmd.Flags().StringVar(&DbtLogFile, "dbt-log-file", "", "File with log output of dbt command")
 }
