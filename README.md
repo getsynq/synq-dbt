@@ -4,6 +4,18 @@ synq-dbt is a command line tool that executes dbt and uploads dbt artifacts to [
 
 **Note: synq-dbt is intended to be used for dbt running on Airflow or similar. If you're a dbt Cloud customer, you can integrate you account within SYNQ by going to Settings -> Integrations -> Add Integration -> dbt Cloud.**
 
+# Upload with Python, without the binary
+
+If you cannot run a binary, for example in a Microsoft Fabric or Databricks notebook, use the Python
+uploader in [`python/`](python/README.md). It sends the same data with one HTTPS POST, uses only the
+Python standard library, and runs on Python 3.8 and later:
+
+```python
+from coalesce_quality_dbt import upload_dbt_artifacts
+
+upload_dbt_artifacts(token=token, project_dir="/path/to/dbt/project")
+```
+
 # Wrapping dbt execution
 
 `synq-dbt` wraps `dbt` command. After execution of `dbt` it collects [dbt artifacts](https://docs.getdbt.com/reference/artifacts/dbt-artifacts) that allow SYNQ to understand the structure and status of your dbt project. We collect the following:
@@ -324,3 +336,7 @@ def jaffle_shop_dbt_assets(context: AssetExecutionContext, dbt: DbtCliResource):
 ### **Q:** How quickly does data appear in SYNQ UI?
 
 **A:** Unless our system experiences an unusual traffic spike, data should be available in UI within a few minutes.
+
+# License
+
+Apache License 2.0. See [LICENSE](LICENSE).
