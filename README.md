@@ -157,8 +157,8 @@ The examples below use `synq-dbt-amd64-linux`. Replace the file name if you use 
 1. Download the binary:
 
    ```shell
-   export SYNQ_DBT_VERSION=v2.1.0
-   wget -O ./synq-dbt https://github.com/getsynq/synq-dbt/releases/download/${SYNQ_DBT_VERSION}/synq-dbt-amd64-linux
+   VERSION=v2.1.0
+   wget -O ./synq-dbt https://github.com/getsynq/synq-dbt/releases/download/${VERSION}/synq-dbt-amd64-linux
    chmod +x ./synq-dbt
    ```
 
@@ -175,8 +175,8 @@ Use macOS mainly to test `synq-dbt` locally.
 1. Download the binary:
 
    ```shell
-   export SYNQ_DBT_VERSION=v2.1.0
-   wget -O ./synq-dbt https://github.com/getsynq/synq-dbt/releases/download/${SYNQ_DBT_VERSION}/synq-dbt-arm64-darwin
+   VERSION=v2.1.0
+   wget -O ./synq-dbt https://github.com/getsynq/synq-dbt/releases/download/${VERSION}/synq-dbt-arm64-darwin
    chmod +x ./synq-dbt
    ```
 
@@ -215,8 +215,8 @@ Before you test locally, delete the `target/` directory. If you do not delete it
 Add these lines to your Dockerfile:
 
 ```dockerfile
-ENV SYNQ_DBT_VERSION=v2.1.0
-RUN wget -O /usr/bin/synq-dbt https://github.com/getsynq/synq-dbt/releases/download/${SYNQ_DBT_VERSION}/synq-dbt-amd64-linux
+ARG VERSION=v2.1.0
+RUN wget -O /usr/bin/synq-dbt https://github.com/getsynq/synq-dbt/releases/download/${VERSION}/synq-dbt-amd64-linux
 RUN chmod +x /usr/bin/synq-dbt
 ```
 
