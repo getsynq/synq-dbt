@@ -7,7 +7,8 @@ HTTPS POST to the REST API of Coalesce Quality.
 - It runs on Python 3.8 and later, so it works on the default runtime of Microsoft Fabric,
   Databricks, Airflow workers and most CI images.
 - It is one file, `coalesce_quality_dbt.py`. You can install it with pip, or copy the file.
-- An upload never raises and never changes the result of your dbt run, unless you ask for it.
+- By default, a failed upload never raises and never changes the result of your dbt run. You can
+  choose to raise, warn or call your own function (see [Errors](#errors)).
 
 ## Install
 
@@ -56,9 +57,50 @@ All arguments are optional:
 | `extra_artifacts` | none | More artifact files to send, for example `run_results.json` of earlier commands (see below). |
 | `timeout` | `30` | The timeout of one attempt, in seconds. |
 | `retries` | `3` | How many times to try again after a failed attempt. A refused token is not tried again. |
-| `raise_on_error` | `False` | If `True`, a failed upload raises `UploadError`. Else it logs the error and returns `False`. |
+| `on_error` | `"log"` | What to do if the upload fails (see below). |
 
 The function returns `True` when Coalesce Quality accepted the upload.
+
+### Errors
+
+By default a failed upload does not stop your notebook or your job. The function logs the error and
+returns `False`. Choose another behaviour with `on_error`:
+
+| `on_error` | What happens if the upload fails |
+| --- | --- |
+| `"log"` (default) | The error goes to the `coalesce_quality_dbt` logger. The function returns `False`. |
+| `"warn"` | The function gives an `UploadWarning` with `warnings.warn` and returns `False`. |
+| `"raise"` | The function raises `UploadError`. |
+| `"ignore"` | The function only returns `False`. |
+| a function | The function calls it with the `UploadError`, then returns `False`. |
+
+`UploadError` has `status`, the HTTP status of the last answer (`None` if there was no answer), and
+`attempts`, how many times the upload was sent.
+
+```python
+from coalesce_quality_dbt import UploadError, upload_dbt_artifacts
+
+# Stop the run if the upload fails.
+upload_dbt_artifacts(token=token, on_error="raise")
+
+# Report the error your own way, and keep going.
+def report(error: UploadError):
+    send_to_my_alerts("dbt upload failed (HTTP %s): %s" % (error.status, error))
+
+upload_dbt_artifacts(token=token, on_error=report)
+```
+
+The uploader writes its progress and errors to the `coalesce_quality_dbt` logger, which prints to
+stderr. To make it quiet, set the level of the logger:
+
+```python
+import logging
+
+logging.getLogger("coalesce_quality_dbt").setLevel(logging.ERROR)
+```
+
+To send the messages to your own logging handlers in place of stderr, remove its handler and set
+`propagate` to `True`.
 
 The uploader sends `manifest.json`, `run_results.json`, `sources.json` and `catalog.json` from the
 target directory, if they are there. It finds the target directory as dbt does, in this order:
@@ -131,12 +173,17 @@ coalesce-quality-dbt build --select orders
 
 Without pip, use `python coalesce_quality_dbt.py` in place of `coalesce-quality-dbt`.
 
+A failed upload does not change the exit code. With `--fail-on-error` (for `upload`) or
+`QUALITY_FAIL_ON_ERROR=true`, a failed upload exits with 1. If dbt failed, the command keeps the
+exit code of dbt.
+
 | Environment variable | Default | What it does |
 | --- | --- | --- |
 | `QUALITY_TOKEN` | none | The token of the dbt Core integration. |
 | `QUALITY_API_ENDPOINT` | `https://developer.synq.io` | The API of your region. |
 | `QUALITY_TARGET_DIR` | as dbt finds it | The directory with the artifacts. |
 | `QUALITY_DBT_BIN` | `dbt` | The dbt command to run. |
+| `QUALITY_FAIL_ON_ERROR` | `false` | If `true`, a failed upload exits with 1. |
 
 ## The request
 
@@ -171,3 +218,7 @@ Content-Encoding: gzip
 cd python
 python -m unittest -v
 ```
+
+## License
+
+Apache License 2.0. See [LICENSE](../LICENSE).

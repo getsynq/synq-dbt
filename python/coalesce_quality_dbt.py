@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Upload dbt Core artifacts to Coalesce Quality.
 
 This module has no dependencies outside the Python standard library and runs
@@ -18,13 +19,14 @@ or to run dbt and upload its artifacts after it ends, with the exit code of dbt:
 
     QUALITY_TOKEN=st-... python -m coalesce_quality_dbt build --select my_model
 
-The upload never raises and never changes the result of your dbt run, unless
-you ask for it with raise_on_error=True.
+By default a failed upload is logged and never raises, so it never changes the
+result of your dbt run. on_error= changes that: see upload_dbt_artifacts.
 """
 
 import base64
 import gzip
 import json
+import logging
 import os
 import re
 import shlex
@@ -35,6 +37,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import warnings
 
 __version__ = "0.1.0"
 
@@ -67,12 +70,39 @@ COLLECTED_ENV_VARS = (
 _RETRY_DELAYS = (5, 10, 15)
 
 
+ON_ERROR_MODES = ("log", "warn", "raise", "ignore")
+
+logger = logging.getLogger("coalesce_quality_dbt")
+"""Progress and errors go to this logger. By default it writes to stderr, so the
+messages show in a notebook. To change that, set its level, or replace its
+handlers, or set logger.propagate = True to send them to your own handlers."""
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stderr)
+    _handler.setFormatter(logging.Formatter("coalesce-quality-dbt: %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+
 class UploadError(Exception):
-    """The upload failed. Raised only with raise_on_error=True."""
+    """The upload failed.
+
+    status: the HTTP status of the last answer, or None if there was no answer.
+    attempts: how many times the upload was sent, 0 if it was not sent.
+    """
+
+    def __init__(self, message, status=None, attempts=0):
+        super().__init__(message)
+        self.status = status
+        self.attempts = attempts
+
+
+class UploadWarning(UserWarning):
+    """The category of the warning that on_error="warn" gives."""
 
 
 def _log(message):
-    print("coalesce-quality-dbt: " + message, file=sys.stderr, flush=True)
+    logger.info(message)
 
 
 def resolve_target_dir(project_dir=None, args=None):
@@ -152,14 +182,14 @@ def _read_artifact(path):
     except OSError:
         return None
     if not content:
-        _log("%s is empty, skipping" % path)
+        logger.warning("%s is empty, skipping" % path)
         return None
     kind = _artifact_type(content)
     if kind is None:
         # Artifacts of old dbt versions have no dbt_schema_version: use the file name.
         kind = _KIND_BY_NAME.get(os.path.basename(path)) if _is_json(content) else None
     if kind is None:
-        _log("%s is not a dbt artifact or is not valid JSON, skipping" % path)
+        logger.warning("%s is not a dbt artifact or is not valid JSON, skipping" % path)
         return None
     _log("%s found" % path)
     return kind, content
@@ -290,7 +320,7 @@ def upload_dbt_artifacts(
     extra_artifacts=None,
     timeout=30,
     retries=3,
-    raise_on_error=False,
+    on_error="log",
 ):
     """Upload the dbt artifacts of one dbt run to Coalesce Quality.
 
@@ -318,11 +348,19 @@ def upload_dbt_artifacts(
         command wrote over it.
     timeout: the timeout of one attempt, in seconds.
     retries: how many times to try again after a failed attempt.
-    raise_on_error: raise UploadError if the upload fails. Default: log the
-        error and return False.
+    on_error: what to do if the upload fails. The function then returns False,
+        unless it raises.
+        "log" (default): log the error to the coalesce_quality_dbt logger.
+        "warn": give an UploadWarning with warnings.warn.
+        "raise": raise UploadError.
+        "ignore": do nothing.
+        A callable: call it with the UploadError, for example to send it to
+            your own alerting. If it raises, the exception goes to the caller.
 
     Returns True if the upload was accepted.
     """
+    if not (callable(on_error) or on_error in ON_ERROR_MODES):
+        raise ValueError("on_error must be a callable or one of %s, not %r" % (", ".join(ON_ERROR_MODES), on_error))
     try:
         token = token or os.environ.get("QUALITY_TOKEN", "")
         if not token:
@@ -355,55 +393,71 @@ def upload_dbt_artifacts(
             )
         ).encode("utf-8")
     except UploadError as e:
-        return _fail(str(e), raise_on_error)
+        return _fail(e, on_error)
     except Exception as e:  # noqa: BLE001 - an upload must never break the dbt run
-        return _fail("could not build the upload: %r" % e, raise_on_error)
+        return _fail(UploadError("could not build the upload: %r" % e), on_error)
 
     _log("uploading %d artifacts from %s to %s" % (len(artifacts), target_dir, endpoint))
-    error = None
+    error, status, attempts = None, None, 0
     for attempt in range(retries + 1):
+        attempts = attempt + 1
         try:
             _post(endpoint, token, body, timeout)
             _log("upload finished")
             return True
         except urllib.error.HTTPError as e:
+            status = e.code
             detail = e.read().decode("utf-8", "replace")[:500]
             error = "HTTP %d: %s" % (e.code, detail)
             if e.code in (400, 401, 403, 404):
                 break  # Trying again gives the same answer.
         except Exception as e:  # noqa: BLE001
-            error = repr(e)
-        _log("upload failed on attempt %d/%d: %s" % (attempt + 1, retries + 1, error))
+            status, error = None, repr(e)
         if attempt < retries:
+            logger.warning("upload failed on attempt %d/%d: %s" % (attempts, retries + 1, error))
             time.sleep(_RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)])
-    return _fail("upload failed: %s" % error, raise_on_error)
+    return _fail(UploadError("upload failed: %s" % error, status=status, attempts=attempts), on_error)
 
 
-def _fail(message, raise_on_error):
-    if raise_on_error:
-        raise UploadError(message)
-    _log(message)
+def _fail(error, on_error):
+    if on_error == "raise":
+        raise error
+    if on_error == "warn":
+        warnings.warn(str(error), UploadWarning, stacklevel=3)
+    elif on_error == "log":
+        logger.error(str(error))
+    elif callable(on_error):
+        on_error(error)
     return False
 
 
 def main(argv=None):
-    """`upload` uploads the artifacts. Any other arguments run dbt, then upload."""
+    """`upload` uploads the artifacts. Any other arguments run dbt, then upload.
+
+    A failed upload does not change the exit code, unless --fail-on-error is
+    given to `upload`, or QUALITY_FAIL_ON_ERROR=true is set. Then a failed
+    upload exits with 1, or with the exit code of dbt if dbt failed.
+    """
     argv = list(sys.argv[1:] if argv is None else argv)
+    fail_on_error = os.environ.get("QUALITY_FAIL_ON_ERROR", "").strip().lower() in ("1", "true", "yes")
     if argv[:1] == ["upload"]:
         log_file = None
         if "--dbt-log-file" in argv:
             i = argv.index("--dbt-log-file")
             log_file = argv[i + 1] if i + 1 < len(argv) else None
-        upload_dbt_artifacts(log_file=log_file)
-        return 0
+        fail_on_error = fail_on_error or "--fail-on-error" in argv
+        ok = upload_dbt_artifacts(log_file=log_file)
+        return 1 if fail_on_error and not ok else 0
 
     dbt = os.environ.get("QUALITY_DBT_BIN", "dbt").strip() or "dbt"
     try:
         exit_code, out, err = run_dbt([dbt] + argv)
     except OSError as e:
-        _log("could not run %s: %s" % (dbt, e))
+        logger.error("could not run %s: %s" % (dbt, e))
         return 127
-    upload_dbt_artifacts(args=argv, exit_code=exit_code, stdout=out, stderr=err)
+    ok = upload_dbt_artifacts(args=argv, exit_code=exit_code, stdout=out, stderr=err)
+    if exit_code == 0 and fail_on_error and not ok:
+        return 1
     return exit_code
 
 

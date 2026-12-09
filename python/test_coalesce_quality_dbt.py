@@ -190,13 +190,66 @@ class UploadTest(unittest.TestCase):
         self.assertFalse(self.upload(server))
         self.assertEqual(1, len(server.requests))
 
-    def test_raises_only_when_asked(self):
+    def test_by_default_an_error_is_logged_and_never_raised(self):
         server = self.server()
-        self.assertFalse(self.upload(server))
-        with self.assertRaises(q.UploadError):
-            self.upload(server, raise_on_error=True)
-        self.assertFalse(q.upload_dbt_artifacts(project_dir=self.project))
+
+        with self.assertLogs(q.logger, "ERROR") as logs:
+            self.assertFalse(self.upload(server))
+            self.assertFalse(q.upload_dbt_artifacts(project_dir=self.project))
+
+        self.assertIn("no dbt artifacts found", logs.output[0])
+        self.assertIn("no token", logs.output[1])
         self.assertEqual([], server.requests)
+
+    def test_on_error_raise(self):
+        self.write("target/manifest.json", artifact("manifest"))
+        server = self.server([503, 503, 503, 503])
+
+        with self.assertRaises(q.UploadError) as raised:
+            self.upload(server, on_error="raise")
+
+        self.assertEqual(503, raised.exception.status)
+        self.assertEqual(4, raised.exception.attempts)
+
+    def test_on_error_raise_when_nothing_was_sent(self):
+        with self.assertRaises(q.UploadError) as raised:
+            self.upload(self.server(), on_error="raise")
+
+        self.assertIsNone(raised.exception.status)
+        self.assertEqual(0, raised.exception.attempts)
+
+    def test_on_error_warn(self):
+        with self.assertWarns(q.UploadWarning):
+            self.assertFalse(self.upload(self.server(), on_error="warn"))
+
+    def test_on_error_ignore(self):
+        with mock.patch.object(q.logger, "error") as log_error:
+            self.assertFalse(self.upload(self.server(), on_error="ignore"))
+        log_error.assert_not_called()
+
+    def test_on_error_callable(self):
+        self.write("target/manifest.json", artifact("manifest"))
+        errors = []
+
+        self.assertFalse(self.upload(self.server([401]), on_error=errors.append))
+
+        self.assertEqual(1, len(errors))
+        self.assertEqual(401, errors[0].status)
+        self.assertEqual(1, errors[0].attempts)
+
+    def test_on_error_must_be_known(self):
+        with self.assertRaises(ValueError):
+            self.upload(self.server(), on_error="loud")
+
+    def test_cli_fails_only_when_asked(self):
+        server = self.server([401, 401])
+        env = {"QUALITY_TOKEN": "st-test", "QUALITY_API_ENDPOINT": server.url, "QUALITY_TARGET_DIR": self.project}
+        self.write("manifest.json", artifact("manifest"))
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(q, "collect_git_context", return_value={}):
+            self.assertEqual(0, q.main(["upload"]))
+            self.assertEqual(1, q.main(["upload", "--fail-on-error"]))
+            self.assertEqual(0, q.main(["upload", "--fail-on-error"]))  # The server accepts the third upload.
 
     def test_git_context_of_the_project(self):
         if shutil.which("git") is None:
@@ -236,6 +289,21 @@ class UploadTest(unittest.TestCase):
         self.assertEqual([fake_dbt, "build"], body["args"])
         self.assertEqual(2, body["exitCode"])
         self.assertIn(b"ran ['build']", base64.b64decode(body["stdOut"]))
+
+    def test_wrap_mode_fails_on_a_failed_upload_only_when_asked(self):
+        self.write("target/manifest.json", artifact("manifest"))
+        fake_dbt = self.write("fake_dbt.py", "import sys\nsys.exit(int(sys.argv[1]))\n")
+        server = self.server([401, 401, 401])
+        env = {"QUALITY_TOKEN": "st-test", "QUALITY_API_ENDPOINT": server.url, "QUALITY_DBT_BIN": q.sys.executable}
+        cwd = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, cwd)
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(q, "collect_git_context", return_value={}):
+            self.assertEqual(0, q.main([fake_dbt, "0"]))
+            with mock.patch.dict(os.environ, {"QUALITY_FAIL_ON_ERROR": "true"}):
+                self.assertEqual(1, q.main([fake_dbt, "0"]))
+                self.assertEqual(2, q.main([fake_dbt, "2"]))  # A failed dbt keeps its own exit code.
 
 
 if __name__ == "__main__":
